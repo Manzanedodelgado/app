@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field, ConfigDict
 from typing import List
 import uuid
 from datetime import datetime, timezone
-import httpx
+import requests
 
 
 ROOT_DIR = Path(__file__).parent
@@ -80,19 +80,18 @@ async def get_status_checks():
 
 
 # ---- WhatsApp Gateway Proxy Endpoints ----
-async def wa_client() -> httpx.AsyncClient:
-    headers = {"x-api-key": WA_GATEWAY_API_KEY}
-    return httpx.AsyncClient(base_url=WA_GATEWAY_URL, headers=headers, timeout=10)
+
+def wa_headers():
+    return {"x-api-key": WA_GATEWAY_API_KEY}
 
 
 @api_router.get("/wa/status")
 async def wa_status():
     try:
-        async with await wa_client() as c:
-            r = await c.get("/status")
-            r.raise_for_status()
-            return r.json()
-    except httpx.HTTPError as e:
+        r = requests.get(f"{WA_GATEWAY_URL}/status", headers=wa_headers(), timeout=5)
+        r.raise_for_status()
+        return r.json()
+    except requests.RequestException as e:
         logging.exception("WA status error")
         raise HTTPException(status_code=502, detail=f"WA Gateway status error: {e}")
 
@@ -100,11 +99,10 @@ async def wa_status():
 @api_router.get("/wa/qr")
 async def wa_qr():
     try:
-        async with await wa_client() as c:
-            r = await c.get("/qr")
-            r.raise_for_status()
-            return r.json()
-    except httpx.HTTPError as e:
+        r = requests.get(f"{WA_GATEWAY_URL}/qr", headers=wa_headers(), timeout=5)
+        r.raise_for_status()
+        return r.json()
+    except requests.RequestException as e:
         logging.exception("WA qr error")
         raise HTTPException(status_code=502, detail=f"WA Gateway QR error: {e}")
 
@@ -112,14 +110,9 @@ async def wa_qr():
 @api_router.post("/wa/send")
 async def wa_send(input: SendMessageRequest):
     try:
-        async with await wa_client() as c:
-            r = await c.post("/send", json=input.model_dump())
-            r.raise_for_status()
-            return r.json()
-    except httpx.HTTPStatusError as e:
-        # surface gateway error
-        return HTTPException(status_code=e.response.status_code, detail=e.response.text)
-    except httpx.HTTPError as e:
+        r = requests.post(f"{WA_GATEWAY_URL}/send", json=input.model_dump(), headers=wa_headers(), timeout=10)
+        return (r.json(), r.status_code)
+    except requests.RequestException as e:
         logging.exception("WA send error")
         raise HTTPException(status_code=502, detail=f"WA Gateway send error: {e}")
 
