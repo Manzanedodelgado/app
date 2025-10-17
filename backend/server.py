@@ -1,4 +1,4 @@
-from fastapi import FastAPI, APIRouter
+from fastapi import FastAPI, APIRouter, HTTPException
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, ConfigDict
 from typing import List
 import uuid
 from datetime import datetime, timezone
+import httpx
 
 
 ROOT_DIR = Path(__file__).parent
@@ -18,6 +19,10 @@ load_dotenv(ROOT_DIR / '.env')
 mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ['DB_NAME']]
+
+# WhatsApp gateway config (URL must come from env; do NOT hardcode)
+WA_GATEWAY_URL = os.environ.get('WA_GATEWAY_URL', 'http://127.0.0.1:3001')
+WA_GATEWAY_API_KEY = os.environ.get('WA_GATEWAY_API_KEY', 'change-me-strong')
 
 # Create the main app without a prefix
 app = FastAPI()
@@ -36,6 +41,13 @@ class StatusCheck(BaseModel):
 
 class StatusCheckCreate(BaseModel):
     client_name: str
+
+
+# WhatsApp models
+class SendMessageRequest(BaseModel):
+    to: str
+    message: str
+
 
 # Add your routes to the router instead of directly to app
 @api_router.get("/")
@@ -65,6 +77,52 @@ async def get_status_checks():
             check['timestamp'] = datetime.fromisoformat(check['timestamp'])
     
     return status_checks
+
+
+# ---- WhatsApp Gateway Proxy Endpoints ----
+async def wa_client() -> httpx.AsyncClient:
+    headers = {"x-api-key": WA_GATEWAY_API_KEY}
+    return httpx.AsyncClient(base_url=WA_GATEWAY_URL, headers=headers, timeout=10)
+
+
+@api_router.get("/wa/status")
+async def wa_status():
+    try:
+        async with await wa_client() as c:
+            r = await c.get("/status")
+            r.raise_for_status()
+            return r.json()
+    except httpx.HTTPError as e:
+        logging.exception("WA status error")
+        raise HTTPException(status_code=502, detail=f"WA Gateway status error: {e}")
+
+
+@api_router.get("/wa/qr")
+async def wa_qr():
+    try:
+        async with await wa_client() as c:
+            r = await c.get("/qr")
+            r.raise_for_status()
+            return r.json()
+    except httpx.HTTPError as e:
+        logging.exception("WA qr error")
+        raise HTTPException(status_code=502, detail=f"WA Gateway QR error: {e}")
+
+
+@api_router.post("/wa/send")
+async def wa_send(input: SendMessageRequest):
+    try:
+        async with await wa_client() as c:
+            r = await c.post("/send", json=input.model_dump())
+            r.raise_for_status()
+            return r.json()
+    except httpx.HTTPStatusError as e:
+        # surface gateway error
+        return HTTPException(status_code=e.response.status_code, detail=e.response.text)
+    except httpx.HTTPError as e:
+        logging.exception("WA send error")
+        raise HTTPException(status_code=502, detail=f"WA Gateway send error: {e}")
+
 
 # Include the router in the main app
 app.include_router(api_router)
